@@ -55,7 +55,7 @@ const flameMat=new THREE.MeshStandardMaterial({color:0xffbc27,emissive:0xb35b00,
 const flame=new THREE.Mesh(new THREE.ConeGeometry(1.05,3.6,12),flameMat);
 // GLB 원본 좌표: 횃불은 상단 Object_2 영역에 위치함.
 flame.position.set(3.55,83.3,2.7);model.add(flame);
-model.traverse(o=>{if(o.isMesh){o.frustumCulled=false}});applyModel();msg.textContent='자유의 여신상 GLB 로딩 완료';setTimeout(()=>msg.style.display='none',5000)},undefined,e=>{msg.textContent='GLB 로딩 실패: statue_of_liberty_1.glb 파일명·위치를 확인하세요.';console.error(e)});
+model.traverse(o=>{if(o.isMesh){o.frustumCulled=false}});applyModel();msg.textContent='자유의 여신상 GLB 로딩 완료';setTimeout(()=>{if(msg.textContent==='자유의 여신상 GLB 로딩 완료')msg.style.display='none'},5000)},undefined,e=>{msg.textContent='GLB 로딩 실패: statue_of_liberty_1.glb 파일명·위치를 확인하세요.';console.error(e)});
 const ids=['yaw','height','posX','posY'];ids.forEach(id=>document.getElementById(id).addEventListener('input',()=>{yaw=+document.getElementById('yaw').value;modelHeight=+document.getElementById('height').value;modelX=+document.getElementById('posX').value;modelY=+document.getElementById('posY').value;document.getElementById('yawVal').textContent=yaw+'°';document.getElementById('heightVal').textContent=modelHeight;applyModel()}));
 document.getElementById('left').onclick=()=>{document.getElementById('yaw').value=Math.max(-180,yaw-10);document.getElementById('yaw').dispatchEvent(new Event('input'))};document.getElementById('right').onclick=()=>{document.getElementById('yaw').value=Math.min(180,yaw+10);document.getElementById('yaw').dispatchEvent(new Event('input'))};
 let tx=0,ty=0,zoom=1,rotation=0,placing=false;
@@ -63,7 +63,53 @@ function transform(){content.style.transform=`translate(${tx}px,${ty}px) rotate(
 transform();
 document.getElementById('plus').onclick=()=>{zoom=Math.min(2.5,zoom*1.12);transform()};document.getElementById('minus').onclick=()=>{zoom=Math.max(.35,zoom/1.12);transform()};function resetToInitial(){tx=ty=rotation=0;zoom=1;transform();['yaw','height','posX','posY'].forEach((id,i)=>{document.getElementById(id).value=[-119,625,280,720][i]});document.getElementById('yaw').dispatchEvent(new Event('input'))};
 document.getElementById('reset').onclick=resetToInitial;
-let stream=null;document.getElementById('camera').onclick=async()=>{const v=document.getElementById('video');resetToInitial();if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;v.style.display='none';document.getElementById('camera').textContent='📷 카메라 켜기';return}try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});v.srcObject=stream;v.style.display='block';await v.play();resetToInitial();document.getElementById('camera').textContent='📷 카메라 끄기'}catch(e){msg.style.display='block';msg.textContent='카메라 실행 실패: HTTPS 접속과 카메라 권한을 확인하세요.'}};
+// Camera compatibility: rear camera preference, fallback and diagnostics.
+let stream=null, cameraBusy=false, cameraGeneration=0;
+const video=document.getElementById('video'), cameraButton=document.getElementById('camera');
+function cameraMessage(text){msg.style.display='block';msg.textContent=text;}
+function stopCamera(){cameraGeneration++;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.pause();video.srcObject=null;video.style.display='none';cameraButton.textContent='📷 카메라 켜기';}
+function cameraError(e){return ({NotAllowedError:'카메라 권한이 거부되었습니다. 브라우저와 Android 앱 권한을 확인하세요.',NotFoundError:'사용 가능한 카메라를 찾지 못했습니다.',NotReadableError:'카메라를 다른 앱이 사용 중이거나 기기에서 열 수 없습니다. 다른 카메라 앱을 종료하고 다시 시도하세요.',OverconstrainedError:'카메라가 요청한 설정을 지원하지 않습니다.',SecurityError:'브라우저 보안 설정으로 카메라가 차단되었습니다.',AbortError:'카메라 초기화가 중단되었습니다.'})[e.name]||'카메라 초기화에 실패했습니다.';}
+cameraButton.onclick=async()=>{
+ if(cameraBusy)return;
+ if(stream){stopCamera();msg.style.display='none';return;}
+ if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){cameraMessage('HTTPS 주소를 Chrome 또는 지원 브라우저에서 열어 주세요.');return;}
+ cameraBusy=true;cameraButton.disabled=true;cameraButton.textContent='카메라 연결 중…';
+ const generation=++cameraGeneration;
+ const mobile=/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)|| (navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+ const attempts=mobile?[{facingMode:{exact:'environment'}},{facingMode:{ideal:'environment'}}]:[true];
+ const errors=[];let devicesAdded=false;
+ try{
+  for(let i=0;i<attempts.length;i++){
+   let candidate=null;
+   try{
+    candidate=await navigator.mediaDevices.getUserMedia({video:attempts[i],audio:false});
+    if(generation!==cameraGeneration){candidate.getTracks().forEach(t=>t.stop());return;}
+    const track=candidate.getVideoTracks()[0];
+    if(!track||track.readyState!=='live')throw new DOMException('No live track','NotReadableError');
+    if(mobile&&track.getSettings().facingMode==='user'&&i<attempts.length-1)throw new DOMException('Front camera selected','OverconstrainedError');
+    video.srcObject=candidate;video.style.display='block';
+    let timer;try{await Promise.race([video.play(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new DOMException('Video playback timeout','AbortError')),8000);})]);}finally{clearTimeout(timer);}
+    if(generation!==cameraGeneration){candidate.getTracks().forEach(t=>t.stop());return;}
+    stream=candidate;resetToInitial();cameraButton.textContent='📷 카메라 끄기';
+    const facing=track.getSettings().facingMode;
+    cameraMessage(facing==='environment'?'후면 카메라 실행 완료':facing==='user'?'전면 카메라 실행 완료':'카메라 실행 완료');return;
+   }catch(e){
+    if(candidate)candidate.getTracks().forEach(t=>t.stop());video.pause();video.srcObject=null;video.style.display='none';
+    errors.push(e);console.warn('Camera attempt',i+1,e.name,e.message);
+    if(generation!==cameraGeneration)return;
+    if(e.name==='NotAllowedError'||e.name==='SecurityError')break;
+    if(mobile&&!devicesAdded&&i===attempts.length-1){
+     devicesAdded=true;
+     try{const devices=await navigator.mediaDevices.enumerateDevices();const cameras=devices.filter(d=>d.kind==='videoinput'&&d.deviceId);const rear=cameras.filter(d=>/back|rear|environment|후면|뒷면/i.test(d.label));for(const d of rear)attempts.push({deviceId:{exact:d.deviceId}});}catch(err){console.warn(err);}
+     attempts.push(true);
+    }
+    if(i+1<attempts.length)await new Promise(r=>setTimeout(r,250));
+   }
+  }
+  const e=errors[errors.length-1]||new Error('Unknown');cameraMessage(cameraError(e)+' ('+e.name+')');
+ }finally{cameraBusy=false;cameraButton.disabled=false;if(!stream)cameraButton.textContent='📷 카메라 켜기';}
+};
+window.addEventListener('pagehide',stopCamera);
 document.getElementById('place').onclick=()=>{placing=true;msg.style.display='block';msg.textContent='배치할 위치를 화면에서 터치하세요.'};
 const pointers=new Map();let lastCenter=null,lastDistance=null,lastAngle=null;
 function geom(){const a=[...pointers.values()];if(a.length===1)return {x:a[0].x,y:a[0].y};if(a.length>=2){const x=(a[0].x+a[1].x)/2,y=(a[0].y+a[1].y)/2;return{x,y,d:Math.hypot(a[1].x-a[0].x,a[1].y-a[0].y),a:Math.atan2(a[1].y-a[0].y,a[1].x-a[0].x)}}return null}
